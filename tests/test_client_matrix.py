@@ -92,9 +92,21 @@ class TestMatrix:
 class FakeConsumer:
     """Stands in for pip/python of consumer interpreters."""
 
-    def __init__(self, versions: dict[str, str], smoke_ok: bool = True, install_ok: bool = True):
+    def __init__(
+        self,
+        versions: dict[str, str],
+        smoke_ok: bool = True,
+        install_ok: bool = True,
+        browsers: set[str] | None = None,
+        downloadable: set[str] | None = None,
+    ):
         self.versions, self.smoke_ok, self.install_ok = dict(versions), smoke_ok, install_ok
         self.installs: list[tuple[str, str, bool]] = []
+        # Client minors whose local browser build is on disk, and those that can be downloaded.
+        every = {"1.58", "1.64", "1.65", "1.66"}
+        self.browsers = set(every if browsers is None else browsers)
+        self.downloadable = set(every if downloadable is None else downloadable)
+        self.downloads: list[str] = []
 
     def __call__(self, cmd, env, timeout):
         python = cmd[0]
@@ -103,6 +115,15 @@ class FakeConsumer:
             return done(cmd, 0 if v else 1, v or "")
         if "base_prefix" in cmd[-1]:
             return done(cmd, out="1" if python.endswith("venv-python") else "0")
+        minor = ".".join(self.versions.get(python, "0.0").split(".")[:2])
+        if "executable_path" in cmd[-1]:
+            return done(cmd, 0 if minor in self.browsers else 1)
+        if cmd[1:4] == ["-m", "playwright", "install"]:
+            self.downloads.append(minor)
+            if minor not in self.downloadable:
+                return done(cmd, 1)
+            self.browsers.add(minor)
+            return done(cmd)
         if "pip" in cmd:
             spec = cmd[-1].split("==")[1]
             self.installs.append((python, spec, "--user" in cmd))
@@ -140,6 +161,48 @@ class TestBump:
         r = FakeConsumer({"/p": "1.64.1"}, install_ok=False)
         out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
         assert out[0].status == "failed" and r.versions["/p"] == "1.64.1"
+
+    def test_a_bump_downloads_the_matching_local_browser(self) -> None:
+        r = FakeConsumer({"/p": "1.64.1"}, browsers={"1.64"})
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert out[0].status == "bumped" and r.downloads == ["1.65"] and "1.65" in r.browsers
+
+    def test_a_version_without_a_local_browser_is_rolled_back(self) -> None:
+        r = FakeConsumer({"/p": "1.64.1"}, browsers={"1.64"}, downloadable=set())
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert out[0].status == "restored" and r.versions["/p"] == "1.64.1"
+        assert "local browser" in out[0].detail
+
+    def test_a_rollback_that_cannot_launch_either_is_a_failure(self) -> None:
+        r = FakeConsumer({"/p": "1.64.1"}, browsers=set(), downloadable=set())
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert out[0].status == "failed" and r.versions["/p"] == "1.64.1"
+
+    def test_a_current_client_with_a_missing_browser_is_repaired(self) -> None:
+        r = FakeConsumer({"/p": "1.65.1"}, browsers=set())
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert out[0].status == "repaired" and r.installs == [] and r.downloads == ["1.65"]
+
+    def test_a_current_client_that_cannot_be_repaired_is_reported(self) -> None:
+        r = FakeConsumer({"/p": "1.65.1"}, browsers=set(), downloadable=set())
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert out[0].status == "failed" and r.installs == []
+
+    def test_a_healthy_client_downloads_nothing(self) -> None:
+        r = FakeConsumer({"/p": "1.65.1"})
+        bump.bump_clients("1.65.1", interpreters=["/p"], runner=r, log=lambda _m: None)
+        assert r.downloads == []
+
+    def test_a_timed_out_download_is_reported_not_raised(self) -> None:
+        fake = FakeConsumer({"/p": "1.65.1"}, browsers=set())
+
+        def runner(cmd, env, timeout):
+            if cmd[1:4] == ["-m", "playwright", "install"]:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return fake(cmd, env, timeout)
+
+        out = bump.bump_clients("1.65.1", interpreters=["/p"], runner=runner, log=lambda _m: None)
+        assert out[0].status == "failed"
 
     def test_interpreter_without_playwright_is_skipped(self) -> None:
         out = bump.bump_clients(
@@ -180,6 +243,19 @@ class TestRotationWiring:
             FakeConsumer({"/p": "1.64.1"}, smoke_ok=False),
         )
         assert sent[0][0].endswith("client bump failed")
+
+    def test_sync_reports_a_repaired_browser(self, tmp_path: Path) -> None:
+        f = tmp_path / "c.txt"
+        f.write_text("/p\n")
+        sent: list[tuple[str, str]] = []
+        rot.sync_clients(
+            ["1.65.1"],
+            {"WINDSHIELD_CONSUMERS_FILE": str(f)},
+            lambda s, b: sent.append((s, b)),
+            lambda _m: None,
+            FakeConsumer({"/p": "1.65.1"}, browsers=set()),
+        )
+        assert sent[0][0].endswith("clients updated") and "missing Chromium" in sent[0][1]
 
     def test_sync_is_quiet_when_nothing_is_behind(self, tmp_path: Path) -> None:
         f = tmp_path / "c.txt"

@@ -165,6 +165,10 @@ by hand.
   `WINDSHIELD_MATRIX_SIZE`, default 5). List the interpreters that use Playwright in
   `~/.config/windshield/consumers.txt` (one path per line) and each rotation run moves any
   that are behind up to the newest served version, restoring and alerting if that fails.
+  Each listed interpreter must also launch a **local** headless Chromium: a missing build is
+  downloaded (`python -m playwright install chromium`, a few hundred MB per version) on bumps
+  and on every later run, and a version that cannot launch locally is rolled back. An
+  interpreter that is not listed is not checked.
   **Consumer suites per version:** `python -m windshield.consumer_matrix` runs the real browser
   tests of the repos listed in `~/.config/windshield/consumer-tests.json` (name, cwd, python,
   command with `{python}`) once per served version. It is not part of the rotation gate (it is

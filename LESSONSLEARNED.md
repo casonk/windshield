@@ -12,6 +12,7 @@ Unlike `CHATHISTORY.md`, this file should keep only reusable lessons that should
 
 ## Lessons
 
+- **Verify an upgraded client on every launch path**: A Playwright client needs a matching local browser build that `pip` does not fetch. A bump checked only against the container breaks every local launch silently, so require a local headless launch too, download the build when missing, roll back when it cannot launch, and repeat the check on consumers that are already current.
 - Document the repository around its real execution, curation, or integration flow instead of only the top-level folder list.
 - Keep local-only, private, reference-only, or generated boundaries explicit so published or runtime behavior is not confused with offline material or non-committable inputs.
 - Keep tracked examples, fixtures, and `.example` templates scrubbed of real paths, usernames, hostnames, account identifiers, or other instance-specific values; real operator data belongs only in gitignored local config.

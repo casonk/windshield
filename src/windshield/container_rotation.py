@@ -439,20 +439,25 @@ def sync_clients(
     except Exception as exc:  # pylint: disable=broad-except
         log(f"client bump failed: {type(exc).__name__}: {exc}")
         return
-    changed = [r for r in results if r.status != "current"]
-    if any(r.status in {"failed", "restored"} for r in changed):
+    broken = [r for r in results if r.status in {"failed", "restored"}]
+    changed = [r for r in results if r.status in {"bumped", "repaired"}]
+    if broken:
         alert(
             "windshield-playwright: client bump failed",
-            "\n".join(
-                f"{r.interpreter}: {r.status} ({r.detail})" for r in changed if r.status != "bumped"
-            )
-            + f"\nTarget was Playwright {target}; affected consumers were left on their previous version.",
+            "\n".join(f"{r.interpreter}: {r.status} ({r.detail})" for r in broken)
+            + f"\nTarget was Playwright {target}. A restored consumer is back on its previous"
+            + " version; a failed one needs a look before its next browser run.",
         )
-    elif any(r.status == "bumped" for r in changed):
+    elif changed:
         alert(
             "windshield-playwright: clients updated",
             "\n".join(
-                f"{r.interpreter}: {r.before} -> {r.after}" for r in changed if r.status == "bumped"
+                (
+                    f"{r.interpreter}: {r.before} -> {r.after}"
+                    if r.status == "bumped"
+                    else f"{r.interpreter}: {r.detail} for {r.after}"
+                )
+                for r in changed
             ),
         )
 

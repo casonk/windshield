@@ -7,7 +7,7 @@ the version under test is put first on ``PYTHONPATH`` (from the cached client ve
 
 Suites are listed in ``~/.config/windshield/consumer-tests.json`` (machine-specific)::
 
-    [{"name": "personal-finance", "cwd": "/path/to/repo", "python": "/path/to/.venv/bin/python",
+    [{"name": "example-consumer", "cwd": "/path/to/repo", "python": "/path/to/.venv/bin/python",
       "command": ["{python}", "-m", "pytest", "-q", "tests/browser"], "timeout": 1200}]
 
 ``python -m windshield.consumer_matrix [--suite NAME] [--size N] [--endpoint ws://host:port]``.

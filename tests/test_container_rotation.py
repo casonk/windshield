@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -479,3 +482,171 @@ def test_dry_run_never_touches_consumers(repo, tmp_path) -> None:
         dry_run=True,
     )
     assert code == 0 and r.calls == []
+
+
+class TestRegistries:
+    def test_only_stable_playwright_releases_are_listed(self, monkeypatch) -> None:
+        def urlopen(request, timeout):
+            assert request.full_url == rot.REGISTRY_URL
+            return io.BytesIO(b'{"versions": {"1.65.1": {}, "1.66.0-beta-1": {}}}')
+
+        monkeypatch.setattr(rot.urllib.request, "urlopen", urlopen)
+        assert rot.fetch_playwright_versions() == ["1.65.1"]
+
+    @pytest.mark.parametrize(
+        ("feed", "major"),
+        [
+            ([{"version": "v27.0.0", "lts": False}, {"version": "v26.1.0", "lts": "X"}], 26),
+            ([{"version": "v27.0.0", "lts": False}], None),
+        ],
+    )
+    def test_latest_node_lts(self, monkeypatch, feed, major) -> None:
+        monkeypatch.setattr(rot, "_get_json", lambda url: feed)
+        assert rot.fetch_latest_node_lts() == major
+
+    def test_default_runner_captures_output(self) -> None:
+        out = rot._run([sys.executable, "-c", "print('hi')"], {}, 30)
+        assert out.stdout.strip() == "hi"
+
+
+class TestBestEffortPaths:
+    def test_nothing_configured_is_an_error(self, tmp_path: Path) -> None:
+        logs: list[str] = []
+        env = {"WINDSHIELD_STATE_DIR": str(tmp_path / "state")}
+        assert rot.rotate(tmp_path, env=env, log=logs.append) == 1
+        assert "no Playwright versions configured" in logs[0]
+
+    def test_a_smoke_timeout_rolls_back(self, repo, tmp_path) -> None:
+        class SmokeHangs(FakeRunner):
+            def __call__(self, cmd, env, timeout):
+                if cmd[-1] == "smoke":
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return super().__call__(cmd, env, timeout)
+
+        code, logs = run(repo, tmp_path, SmokeHangs())
+        assert code == 1 and "restored" in logs[-1]
+        assert saved(tmp_path).versions == CURRENT
+
+    def test_client_bump_errors_are_logged_not_raised(self, monkeypatch) -> None:
+        def boom(*args, **kwargs):
+            raise RuntimeError("bad list")
+
+        monkeypatch.setattr("windshield.client_bump.bump_clients", boom)
+        logs: list[str] = []
+        rot.sync_clients(["1.65.1"], {}, lambda s, b: None, logs.append)
+        assert logs == ["client bump failed: RuntimeError: bad list"]
+
+    def test_alert_without_targets_is_only_logged(self) -> None:
+        logs: list[str] = []
+        rot._alert({}, "s", "b", logs.append)
+        assert "alert not sent" in logs[0]
+
+    def test_alert_logs_each_delivery_and_swallows_errors(self, monkeypatch) -> None:
+        from windshield import notify
+
+        env = {"WINDSHIELD_NOTIFY_SIGNAL_TARGET": "example"}
+        monkeypatch.setattr(
+            notify,
+            "send_alert",
+            lambda *a: [notify.Delivery("signal"), notify.Delivery("gmail", "down")],
+        )
+        logs: list[str] = []
+        rot._alert(env, "s", "b", logs.append)
+        assert logs == ["alert via signal: sent", "alert via gmail: down"]
+
+        def boom(*args):
+            raise ValueError("x")
+
+        monkeypatch.setattr(notify, "send_alert", boom)
+        logs.clear()
+        rot._alert(env, "s", "b", logs.append)
+        assert logs == ["alert failed: ValueError: x"]
+
+    def test_unreadable_digests_are_left_out(self) -> None:
+        def runner(cmd, env, timeout):
+            if cmd[-1] == "no-pull":
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            if "raises" in cmd:
+                raise OSError("no podman")
+            return subprocess.CompletedProcess(cmd, 0, "sha256:abc\n", "")
+
+        assert rot.fetch_digests(runner, {}, ["no-pull", "raises", "ok"]) == {"ok": "sha256:abc"}
+
+    def test_pruning_never_raises(self) -> None:
+        def runner(cmd, env, timeout):
+            raise OSError("no podman")
+
+        rot.prune_images(runner, {}, keep_versions=())
+
+
+class TestMain:
+    def test_status_prints_the_state(self, monkeypatch, tmp_path: Path, capsys) -> None:
+        monkeypatch.setenv("WINDSHIELD_STATE_DIR", str(tmp_path))
+        rot.save_state(tmp_path / "playwright", rot.State(["1.65.1"], 26))
+        assert rot.main(["--status"]) == 0
+        shown = json.loads(capsys.readouterr().out)
+        assert shown["versions"] == ["1.65.1"] and shown["node"] == 26
+
+    def test_flags_reach_rotate(self, monkeypatch) -> None:
+        seen: dict = {}
+        monkeypatch.setattr(rot, "rotate", lambda repo, **kw: seen.update(kw) or 0)
+        assert rot.main(["--dry-run", "--force", "--window", "3", "--no-restart"]) == 0
+        assert seen == {"window": 3, "dry_run": True, "force": True, "restart_service": False}
+
+
+class TestSendAlertFailures:
+    """``notify.send_alert`` failure reporting (no real messages: subprocess is replaced)."""
+
+    @pytest.mark.parametrize(
+        ("behaviour", "expected"),
+        [
+            ("missing", "script not found"),
+            ("oserror", "cannot exec"),
+            ("stderr", "last line"),
+            ("silent", "exit 3"),
+        ],
+    )
+    def test_each_failure_is_a_delivery_error(
+        self, monkeypatch, tmp_path: Path, behaviour: str, expected: str
+    ) -> None:
+        from windshield import notify
+
+        if behaviour != "missing":
+            script = tmp_path / notify.SERVICE_SCRIPTS["signal"]
+            script.parent.mkdir(parents=True)
+            script.write_text("")
+
+        def fake_run(command, **kwargs):
+            if behaviour == "oserror":
+                raise OSError("cannot exec")
+            err = "first\nlast line\n" if behaviour == "stderr" else ""
+            return subprocess.CompletedProcess(command, 3, "", err)
+
+        monkeypatch.setattr(notify.subprocess, "run", fake_run)
+        env = {notify.ROOT_ENV: str(tmp_path), "WINDSHIELD_NOTIFY_SIGNAL_TARGET": "example"}
+        [delivery] = notify.send_alert("s", "b", env)
+        assert not delivery.ok and expected in delivery.error
+
+    def test_default_root_is_a_sibling_checkout_and_gmail_takes_a_subject(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        from windshield import notify
+
+        assert notify.shock_relay_root({}).name == "shock-relay"
+        script = tmp_path / notify.SERVICE_SCRIPTS["gmail"]
+        script.parent.mkdir(parents=True)
+        script.write_text("")
+        seen: list = []
+
+        def fake_run(command, **kwargs):
+            seen.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr(notify.subprocess, "run", fake_run)
+        env = {
+            notify.ROOT_ENV: str(tmp_path),
+            "WINDSHIELD_NOTIFY_GMAIL_TARGET": "example",
+            "WINDSHIELD_NOTIFY_GMAIL_CONFIG": "cfg",
+        }
+        assert notify.send_alert("s", "b", env)[0].ok
+        assert seen[0][2:] == ["example", "s", "b", "--config", "cfg"]

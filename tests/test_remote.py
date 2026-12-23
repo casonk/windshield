@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import warnings
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -182,3 +183,37 @@ def test_version_placeholder_needs_the_client(monkeypatch: pytest.MonkeyPatch) -
 
 def test_endpoint_without_placeholder_is_untouched() -> None:
     assert remote.resolve_endpoint("ws://127.0.0.1:3000/", env={}) == "ws://127.0.0.1:3000/"
+
+
+def test_client_version_is_the_installed_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("importlib.metadata.version", lambda name: f"{name}-1.65.1")
+    assert remote.client_version() == "playwright-1.65.1"
+
+
+def test_async_transient_errors_are_retried_then_succeed(
+    listening_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(remote, "CONNECT_RETRY_SECONDS", 0)
+    pw = MagicMock()
+    pw.chromium.connect = AsyncMock(side_effect=[Exception("ECONNRESET"), "browser"])
+    env = {remote.ENDPOINT_ENV: f"ws://127.0.0.1:{listening_port}"}
+    assert asyncio.run(remote.async_launch_or_connect(pw, env=env)) == "browser"
+    assert pw.chromium.connect.await_count == 2
+
+
+def test_async_version_mismatch_is_raised(listening_port: int) -> None:
+    pw = MagicMock()
+    pw.chromium.connect = AsyncMock(side_effect=Exception("Playwright version mismatch"))
+    env = {remote.ENDPOINT_ENV: f"ws://127.0.0.1:{listening_port}"}
+    with pytest.raises(WindshieldError, match="versions differ"):
+        asyncio.run(remote.async_launch_or_connect(pw, env=env))
+    assert pw.chromium.connect.await_count == 1
+
+
+def test_async_unreachable_server_falls_back_with_warning() -> None:
+    pw = MagicMock()
+    pw.chromium.launch = AsyncMock(return_value="local")
+    env = {remote.ENDPOINT_ENV: "ws://127.0.0.1:1"}
+    with pytest.warns(UserWarning, match="falling back"):
+        assert asyncio.run(remote.async_launch_or_connect(pw, env=env)) == "local"
+    pw.chromium.launch.assert_awaited_once_with(headless=False)

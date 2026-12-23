@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+import asyncio
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from windshield.adapters._factory import create_page
+from windshield.adapters._factory import create_async_playwright_page, create_page
 from windshield.adapters._protocol import BackendType
 
 
@@ -64,3 +66,59 @@ class TestCreatePage:
         with patch.dict("sys.modules", {"selenium": None, "selenium.webdriver": None}):
             with pytest.raises(ImportError, match="selenium"):
                 create_page("selenium")
+
+
+class TestLaunchPaths:
+    """Factory launches with the backend libraries replaced by mocks (no browser)."""
+
+    def test_async_page_launches_or_connects(self) -> None:
+        browser = MagicMock()
+        browser.new_page = AsyncMock(return_value=MagicMock())
+        api = MagicMock()
+        api.async_playwright.return_value.start = AsyncMock(return_value=MagicMock())
+        connect = AsyncMock(return_value=browser)
+        with (
+            patch.dict(sys.modules, {"playwright": MagicMock(), "playwright.async_api": api}),
+            patch("windshield.remote.async_launch_or_connect", connect),
+        ):
+            adapter = asyncio.run(create_async_playwright_page(headless=True))
+        assert adapter.raw is browser.new_page.return_value
+        assert connect.await_args.kwargs == {"headless": True}
+
+    def test_async_page_without_playwright(self) -> None:
+        with (
+            patch.dict(sys.modules, {"playwright.async_api": None}),
+            pytest.raises(ImportError, match="async Playwright backend"),
+        ):
+            asyncio.run(create_async_playwright_page())
+
+    def test_selenium_options(self, tmp_path) -> None:
+        selenium = MagicMock()
+        options_module = MagicMock()
+        modules = {
+            "selenium": selenium,
+            "selenium.webdriver": selenium.webdriver,
+            "selenium.webdriver.chrome": MagicMock(),
+            "selenium.webdriver.chrome.options": options_module,
+        }
+        with patch.dict(sys.modules, modules):
+            create_page(
+                "selenium",
+                profile_dir=tmp_path,
+                headless=True,
+                user_agent="agent",
+                proxy="http://127.0.0.1:1",
+            )
+        options = options_module.Options.return_value
+        assert [c.args[0] for c in options.add_argument.call_args_list] == [
+            f"--user-data-dir={tmp_path.resolve()}",
+            "--headless=new",
+            "--user-agent=agent",
+            "--proxy-server=http://127.0.0.1:1",
+        ]
+        selenium.webdriver.Chrome.assert_called_once_with(options=options)
+
+    def test_undetected_forwards_arguments(self) -> None:
+        with patch("windshield.adapters._undetected.create_undetected_browser") as launch:
+            assert create_page("undetected", headless=True) is launch.return_value
+        launch.assert_called_once_with(profile_dir=None, headless=True, user_agent=None, proxy=None)

@@ -10,6 +10,8 @@ Mark items `[x]` when complete and move them to Done.
 
 ## Pending
 
+- [ ] [manual:2026-12-23] **Upload build artifacts from CI.** Attach the built packages to CI runs when the
+  packaged files changed (the `install` rules in `ci.yml`), with a short `retention-days`.
 - [ ] [codecov:2026-11-20] **Raise patch coverage on PR #49: 90.3704% patched, 13 changed lines have no test coverage.** Files: src/windshield/client_matrix.py (11 missing, 84.93%), src/windshield/container_rotation.py (2 missing, 96.77%). Add tests for the uncovered lines. (codecov-pr:49, https://github.com/casonk/windshield/pull/49#issuecomment-7045401852)
 - [ ] [codecov:2026-11-18] **Raise patch coverage on PR #32: 96.1539% patched, 3 changed lines have no test coverage.** Files: src/windshield/remote.py (2 missing, 97.29%), src/windshield/adapters/_factory.py (1 missing, 75%). Add tests for the uncovered lines. (codecov-pr:32, https://github.com/casonk/windshield/pull/32#issuecomment-6974887060)
 - [ ] [codecov:2026-11-19] **Raise patch coverage on PR #38: 66.6667% patched, 3 changed lines have no test coverage.** Files: src/windshield/remote.py (3 missing, 66.66%). Add tests for the uncovered lines. (codecov-pr:38, https://github.com/casonk/windshield/pull/38#issuecomment-7013079732)
@@ -31,6 +33,7 @@ Mark items `[x]` when complete and move them to Done.
 
 ## Done
 
+- [x] [manual:2026-12-23] **Run CI jobs only when relevant files change.** Jobs are skipped when a change cannot affect them (rules in `ci.yml`).
 - [x] [manual:2026-07-23] Add integration tests with real browsers. Added a
   dedicated Chromium CI job and an inline-document Playwright adapter smoke
   test that skips in ordinary environments without browser provisioning.

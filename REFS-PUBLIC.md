@@ -13,6 +13,12 @@
 ## Public APIs and Data Sources
 
 - https://googlechromelabs.github.io/chrome-for-testing/ — Chrome for Testing download metadata and binaries
+- https://endoflife.date/api/python.json — supported Python release feed used
+  by the cross-version client matrix
+- https://registry.npmjs.org/playwright — Playwright package metadata used by
+  the container upgrade workflow
+- https://nodejs.org/dist/index.json — Node.js release metadata used to select
+  the compatible container runtime
 
 ## Documentation and Specifications
 

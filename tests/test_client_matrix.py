@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from windshield import client_bump as bump
 from windshield import client_matrix as matrix
@@ -354,3 +358,86 @@ class TestPythonAxis:
         )  # fmt: skip
         failed = [r for r in results if not r.ok]
         assert failed and all(r.python == "3.15" for r in failed)
+
+
+class TestDefaults:
+    def test_run_passes_env_and_captures_output(self) -> None:
+        out = matrix._run([sys.executable, "-c", "print('hi')"], {}, 30)
+        assert out.returncode == 0 and out.stdout.strip() == "hi"
+
+    def test_python_cycles_are_read_from_the_feed(self, monkeypatch) -> None:
+        def urlopen(request, timeout):
+            assert request.full_url == matrix.PYTHON_FEED
+            return io.BytesIO(b'[{"cycle": "3.14"}]')
+
+        monkeypatch.setattr(matrix.urllib.request, "urlopen", urlopen)
+        assert matrix._fetch_python_cycles() == [{"cycle": "3.14"}]
+
+    def test_venv_failure_is_raised(self, tmp_path: Path) -> None:
+        def runner(cmd, env, timeout):
+            return done(cmd, 1, err="no ensurepip")
+
+        with pytest.raises(RuntimeError, match="venv failed: no ensurepip"):
+            matrix.ensure_client("1.65.1", {"WINDSHIELD_STATE_DIR": str(tmp_path)}, runner)
+
+    def test_cached_client_of_the_right_minor_is_reused(self, tmp_path: Path) -> None:
+        env = {"WINDSHIELD_STATE_DIR": str(tmp_path)}
+        python = matrix.client_venv("1.65.1", env) / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        calls: list = []
+
+        def runner(cmd, env, timeout):
+            calls.append(cmd)
+            return done(cmd, out="1.65.0\n")
+
+        assert matrix.ensure_client("1.65.1", env, runner) == python
+        assert len(calls) == 1
+
+    def test_image_build_failure_is_raised(self, tmp_path: Path) -> None:
+        def runner(cmd, env, timeout):
+            return done(cmd, 1 if cmd[1] == "build" else 0, err="apt failed")
+
+        with pytest.raises(RuntimeError, match="python 3.14 image failed: apt failed"):
+            matrix.ensure_images(
+                ["3.14"], {"WINDSHIELD_STATE_DIR": str(tmp_path)}, runner, "podman"
+            )
+
+    def test_a_timed_out_cell_is_a_failed_result(self, tmp_path: Path) -> None:
+        def runner(cmd, env, timeout):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        result = matrix.check_cell(
+            "3.14", "1.65.1", "ws://x:1", {"WINDSHIELD_STATE_DIR": str(tmp_path)}, runner
+        )
+        assert not result.ok and result.python == "3.14" and "TimeoutExpired" in result.detail
+
+
+class TestMain:
+    @pytest.fixture
+    def seen(self, monkeypatch) -> dict:
+        seen: dict = {"ok": True}
+
+        def run_matrix(versions, endpoint, *, size=None, pythons=None):
+            seen.update(versions=versions, endpoint=endpoint, size=size, pythons=pythons)
+            return [
+                matrix.Result("1.65.1", seen["ok"], "chromium 1", None),
+                matrix.Result("1.65.1", True, "chromium 1", "3.14"),
+            ]
+
+        monkeypatch.setattr(matrix, "run_matrix", run_matrix)
+        return seen
+
+    def test_explicit_arguments(self, seen, capsys) -> None:
+        argv = ["--versions", "1.64.1,1.65.1", "--size", "9", "--python", "3.13,3.14"]
+        assert matrix.main(argv) == 0
+        assert seen["versions"] == ["1.64.1", "1.65.1"]
+        assert seen["size"] == 5 and seen["pythons"] == ["3.13", "3.14"]
+        out = capsys.readouterr().out
+        assert "python-client host playwright 1.65.1" in out and "py3.14" in out
+
+    def test_served_versions_are_the_default_and_failure_exits_1(self, seen, monkeypatch) -> None:
+        monkeypatch.setattr(rot, "load_state", lambda *a: rot.State(["1.65.1"], 24))
+        seen["ok"] = False
+        assert matrix.main([]) == 1
+        assert seen["versions"] == ["1.65.1"] and seen["pythons"] is None

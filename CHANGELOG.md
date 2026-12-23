@@ -18,6 +18,7 @@
   extras now pull `setuptools` on 3.12+, which restores the shim.
 
 ### Changed
+- Added tests for the client and consumer matrices, container rotation, alerts, the remote server helpers and the backend factory's launch paths (Codecov patch-coverage backlog).
 - Playwright container rotation: `windshield.container_rotation` (weekly Clockwork timer, `scripts/install_playwright_rotation.sh`) rotates new Playwright minors in and drops the oldest beyond five, and tracks the Node LTS. Candidates are built and verified end to end (`playwright_container.sh verify`) before promotion, with rollback if the restarted service is unhealthy, memory of rejected plans, and a Node bump that cannot block new Playwright versions. Node is now an explicit pin copied into the image; image tags carry it (`...-node24`). New `smoke` and `verify` commands in `scripts/playwright_container.sh`.
 - The Playwright container serves several versions at once (`config/playwright-versions.txt`, one server per version behind one port routed by URL path). Clients set `WINDSHIELD_PLAYWRIGHT_WS=ws://127.0.0.1:3000/{version}`; `{version}` becomes the installed client's major.minor. The image builds on the oldest version's base because the newest base ships Node 26, under which older Playwright releases hang extracting browser archives; browser installs now time out and retry instead of hanging.
 - Playwright service unit treats the container's SIGTERM exit (143) as a clean stop, so `systemctl --user stop` no longer leaves the unit in `failed`.
